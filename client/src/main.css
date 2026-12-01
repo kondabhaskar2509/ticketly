@@ -1,0 +1,108 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Space Grotesk", "Plus Jakarta Sans", ui-sans-serif, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: #050807;
+    color: #f4f4f5;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #050807;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #070c0a;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #14532d;
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #10b981;
+  }
+}
+
+@layer components {
+  .glass-panel {
+    @apply bg-[#0b120f]/80 backdrop-blur-xl border border-emerald-500/15 shadow-[0_18px_50px_-15px_rgba(0,0,0,0.75)];
+  }
+
+  .emerald-card {
+    @apply bg-[#0b120f] border border-emerald-500/15 rounded-2xl transition-all duration-300 hover:border-emerald-400/40 hover:shadow-[0_12px_40px_-12px_rgba(16,185,129,0.22)];
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-emerald-950 shadow-[0_0_24px_-4px_rgba(16,185,129,0.55)] transition-all duration-200 hover:bg-emerald-400 hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-50 disabled:pointer-events-none cursor-pointer;
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-white/5 border border-emerald-500/25 px-5 py-2.5 text-sm font-semibold text-emerald-200 transition-all duration-200 hover:bg-emerald-500/10 hover:border-emerald-400/50 cursor-pointer;
+  }
+
+  .btn-danger {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-rose-500/15 border border-rose-500/30 px-4 py-2 text-sm font-semibold text-rose-300 transition-all duration-200 hover:bg-rose-500/25 cursor-pointer;
+  }
+
+  .field-label {
+    @apply block text-xs font-semibold uppercase tracking-wider text-emerald-300/80 mb-1.5;
+  }
+
+  .field-input {
+    @apply w-full rounded-xl bg-[#070b09] border border-emerald-500/20 px-4 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 transition focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20;
+  }
+}
+
+.bg-grid-emerald {
+  background-image:
+    linear-gradient(to right, rgba(16, 185, 129, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(16, 185, 129, 0.06) 1px, transparent 1px);
+  background-size: 44px 44px;
+}
+
+@keyframes floatSlow {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-8px);
+  }
+}
+
+@keyframes shimmerSlide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.animate-float-slow {
+  animation: floatSlow 6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-float-slow {
+    animation: none;
+  }
+}
