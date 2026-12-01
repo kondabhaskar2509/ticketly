@@ -3,6 +3,7 @@ import {
   FaBuilding,
   FaCalendarPlus,
   FaCheckCircle,
+  FaFilm,
   FaHandshake,
   FaQrcode,
   FaRobot,
@@ -36,10 +37,25 @@ const OwnerDashboard = () => {
   const [requesting, setRequesting] = useState(false);
 
   const [tab, setTab] = useState("shows");
+  const [myMovies, setMyMovies] = useState([]);
   const [myEvents, setMyEvents] = useState([]);
   const [venues, setVenues] = useState([]);
   const [bookings, setBookings] = useState([]);
   const [loading, setLoading] = useState(true);
+
+  // Create movie state
+  const [movieForm, setMovieForm] = useState({
+    title: "",
+    poster: "",
+    genres: "Drama, Action",
+    releaseYear: String(new Date().getFullYear()),
+    duration: "135",
+    director: "",
+    writer: "",
+    actors: "",
+    description: "",
+  });
+  const [uploadingMoviePoster, setUploadingMoviePoster] = useState(false);
 
   // Create show state
   const [showForm, setShowForm] = useState({
@@ -78,7 +94,10 @@ const OwnerDashboard = () => {
     }
     setLoading(true);
     try {
-      const [evRes, vRes, bRes] = await Promise.all([
+      const [mvRes, evRes, vRes, bRes] = await Promise.all([
+        fetch(`${process.env.BACKEND}/owner/movies`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
         fetch(`${process.env.BACKEND}/owner/events`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
@@ -87,6 +106,7 @@ const OwnerDashboard = () => {
           headers: { Authorization: `Bearer ${token}` },
         }),
       ]);
+      setMyMovies(mvRes.ok ? await mvRes.json() : []);
       setMyEvents(evRes.ok ? await evRes.json() : []);
       setVenues(vRes.ok ? await vRes.json() : []);
       setBookings(bRes.ok ? await bRes.json() : []);
@@ -124,10 +144,9 @@ const OwnerDashboard = () => {
     }
   };
 
-  const handlePosterUpload = async (e) => {
-    const file = e.target.files?.[0];
+  const uploadImageAsset = async (file, setBusy, onSuccess) => {
     if (!file) return;
-    setUploadingPoster(true);
+    setBusy(true);
     try {
       const formData = new FormData();
       formData.append("image", file);
@@ -138,12 +157,114 @@ const OwnerDashboard = () => {
       });
       const data = await res.json();
       if (!res.ok || !data.imageUrl) throw new Error(data.error || "Upload failed");
-      setShowForm((prev) => ({ ...prev, poster: data.imageUrl }));
+      onSuccess(data.imageUrl);
       toast.success("Poster uploaded to Cloudinary!");
     } catch (err) {
       toast.error(err.message);
     } finally {
-      setUploadingPoster(false);
+      setBusy(false);
+    }
+  };
+
+  const handlePosterUpload = (e) =>
+    uploadImageAsset(e.target.files?.[0], setUploadingPoster, (imageUrl) =>
+      setShowForm((prev) => ({ ...prev, poster: imageUrl }))
+    );
+
+  const handleMoviePosterUpload = (e) =>
+    uploadImageAsset(e.target.files?.[0], setUploadingMoviePoster, (imageUrl) =>
+      setMovieForm((prev) => ({ ...prev, poster: imageUrl }))
+    );
+
+  const handleCreateMovie = async (e) => {
+    e.preventDefault();
+    try {
+      const payload = {
+        title: movieForm.title,
+        poster: movieForm.poster,
+        genres: movieForm.genres
+          .split(",")
+          .map((g) => g.trim())
+          .filter(Boolean),
+        releaseYear: Number(movieForm.releaseYear) || new Date().getFullYear(),
+        duration: Number(movieForm.duration) || 120,
+        director: movieForm.director,
+        writer: movieForm.writer,
+        actors: movieForm.actors
+          .split(",")
+          .map((a) => a.trim())
+          .filter(Boolean),
+        description: movieForm.description,
+      };
+      const res = await fetch(`${process.env.BACKEND}/movies`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to add movie");
+      toast.success(`Published movie "${movieForm.title}"!`);
+      setMovieForm({
+        title: "",
+        poster: "",
+        genres: "Drama, Action",
+        releaseYear: String(new Date().getFullYear()),
+        duration: "135",
+        director: "",
+        writer: "",
+        actors: "",
+        description: "",
+      });
+      loadPartnerData();
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
+  const handleDeleteMovie = async (id) => {
+    const ok = await toast.confirm({
+      title: "Delete Movie",
+      message: "Remove this movie listing from Ticketly?",
+      confirmText: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const res = await fetch(`${process.env.BACKEND}/movies/${id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to delete movie");
+      toast.success("Movie removed");
+      loadPartnerData();
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
+  const handleDeleteVenue = async (id) => {
+    const ok = await toast.confirm({
+      title: "Delete Theatre / Venue",
+      message: "Remove this theatre from active showtimes?",
+      confirmText: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const res = await fetch(`${process.env.BACKEND}/venues/${id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to delete venue");
+      toast.success("Theatre removed");
+      loadPartnerData();
+    } catch (err) {
+      toast.error(err.message);
     }
   };
 
@@ -400,6 +521,7 @@ const OwnerDashboard = () => {
 
         <div className="flex flex-wrap gap-2">
           {[
+            { id: "movies", label: "Movies" },
             { id: "shows", label: "Shows & Events" },
             { id: "venues", label: "Theatres & Venues" },
             { id: "bookings", label: "Bookings" },
@@ -422,8 +544,9 @@ const OwnerDashboard = () => {
       </div>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
         {[
+          { label: "Partner Movies", value: myMovies.length, icon: FaFilm },
           { label: "Active Shows", value: myEvents.length, icon: FaCalendarPlus },
           { label: "Confirmed Tickets", value: paidBookings.length, icon: FaTicketAlt },
           { label: "Gross Revenue", value: `₹${totalRevenue}`, icon: FaRupeeSign },
@@ -447,6 +570,180 @@ const OwnerDashboard = () => {
       {loading ? (
         <div className="py-16 flex justify-center">
           <div className="w-10 h-10 border-4 border-emerald-500/30 border-t-emerald-400 rounded-full animate-spin" />
+        </div>
+      ) : tab === "movies" ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <form
+            onSubmit={handleCreateMovie}
+            className="lg:col-span-6 glass-panel rounded-3xl p-6 space-y-4"
+          >
+            <h2 className="text-xl font-bold text-white flex items-center gap-2">
+              <FaFilm className="text-emerald-400" /> Add Movie Listing
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="field-label">Movie Title</label>
+                <input
+                  type="text"
+                  required
+                  value={movieForm.title}
+                  onChange={(e) => setMovieForm({ ...movieForm, title: e.target.value })}
+                  className="field-input"
+                />
+              </div>
+              <div>
+                <label className="field-label">Genres (comma-separated)</label>
+                <input
+                  type="text"
+                  required
+                  value={movieForm.genres}
+                  onChange={(e) => setMovieForm({ ...movieForm, genres: e.target.value })}
+                  className="field-input"
+                />
+              </div>
+              <div>
+                <label className="field-label">Release Year</label>
+                <input
+                  type="number"
+                  required
+                  value={movieForm.releaseYear}
+                  onChange={(e) =>
+                    setMovieForm({ ...movieForm, releaseYear: e.target.value })
+                  }
+                  className="field-input"
+                />
+              </div>
+              <div>
+                <label className="field-label">Duration (minutes)</label>
+                <input
+                  type="number"
+                  required
+                  min="30"
+                  value={movieForm.duration}
+                  onChange={(e) =>
+                    setMovieForm({ ...movieForm, duration: e.target.value })
+                  }
+                  className="field-input"
+                />
+              </div>
+              <div>
+                <label className="field-label">Director</label>
+                <input
+                  type="text"
+                  required
+                  value={movieForm.director}
+                  onChange={(e) =>
+                    setMovieForm({ ...movieForm, director: e.target.value })
+                  }
+                  className="field-input"
+                />
+              </div>
+              <div>
+                <label className="field-label">Writer</label>
+                <input
+                  type="text"
+                  value={movieForm.writer}
+                  onChange={(e) => setMovieForm({ ...movieForm, writer: e.target.value })}
+                  className="field-input"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="field-label">Cast (comma-separated)</label>
+              <input
+                type="text"
+                placeholder="Actor 1, Actor 2, Actor 3"
+                value={movieForm.actors}
+                onChange={(e) => setMovieForm({ ...movieForm, actors: e.target.value })}
+                className="field-input"
+              />
+            </div>
+
+            <div>
+              <label className="field-label">Poster URL or Upload</label>
+              <div className="flex gap-2">
+                <input
+                  type="url"
+                  required
+                  value={movieForm.poster}
+                  onChange={(e) => setMovieForm({ ...movieForm, poster: e.target.value })}
+                  placeholder="https://..."
+                  className="field-input flex-1"
+                />
+                <label className="btn-secondary px-3 shrink-0 cursor-pointer">
+                  <FaUpload />
+                  {uploadingMoviePoster ? "..." : ""}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={handleMoviePosterUpload}
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div>
+              <label className="field-label">Synopsis / Description</label>
+              <textarea
+                rows={3}
+                required
+                value={movieForm.description}
+                onChange={(e) =>
+                  setMovieForm({ ...movieForm, description: e.target.value })
+                }
+                className="field-input"
+              />
+            </div>
+
+            <button type="submit" className="btn-primary w-full py-3">
+              Publish Movie to Theatres
+            </button>
+          </form>
+
+          <div className="lg:col-span-6 glass-panel rounded-3xl p-6 space-y-4">
+            <h2 className="text-xl font-bold text-white">
+              Published Movies ({myMovies.length})
+            </h2>
+            {myMovies.length === 0 ? (
+              <p className="text-sm text-zinc-400 py-8 text-center">
+                No partner-published movies yet. Add one on the left to schedule it in your theatres!
+              </p>
+            ) : (
+              <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
+                {myMovies.map((mv) => (
+                  <div
+                    key={mv.id}
+                    className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-[#070c0a] border border-emerald-500/15"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={mv.poster}
+                        alt={mv.title}
+                        className="w-12 h-16 rounded-lg object-cover shrink-0 bg-zinc-900"
+                      />
+                      <div className="min-w-0">
+                        <p className="font-semibold text-white text-sm truncate">
+                          {mv.title}
+                        </p>
+                        <p className="text-xs text-zinc-400 truncate">
+                          {mv.releaseYear} • {mv.duration}m • {(mv.genres || []).join(", ")}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteMovie(mv.id)}
+                      className="btn-danger px-3 py-2 text-xs shrink-0"
+                    >
+                      <FaTrash />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       ) : tab === "shows" ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -695,18 +992,40 @@ const OwnerDashboard = () => {
           <div className="lg:col-span-7 glass-panel rounded-3xl p-6 space-y-4">
             <h2 className="text-xl font-bold text-white">Active Theatres & Venues</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {venues.map((v) => (
-                <div
-                  key={v.id}
-                  className="p-4 rounded-2xl bg-[#070c0a] border border-emerald-500/15 space-y-1.5"
-                >
-                  <p className="font-semibold text-white">{v.name}</p>
-                  <p className="text-xs text-zinc-400">{v.location}</p>
-                  <p className="text-[11px] font-mono text-emerald-400">
-                    {(v.slots || []).join(" • ")}
-                  </p>
-                </div>
-              ))}
+              {venues.map((v) => {
+                const canDelete = user?.role === "admin" || (v.ownerId && v.ownerId === user?.id);
+                return (
+                  <div
+                    key={v.id}
+                    className="p-4 rounded-2xl bg-[#070c0a] border border-emerald-500/15 space-y-1.5 flex items-start justify-between gap-3"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <p className="font-semibold text-white truncate">{v.name}</p>
+                        {v.city && (
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 shrink-0">
+                            {v.city}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-zinc-400">{v.location}</p>
+                      <p className="text-[11px] font-mono text-emerald-400">
+                        {(v.slots || []).join(" • ")}
+                      </p>
+                    </div>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteVenue(v.id)}
+                        className="btn-danger px-2.5 py-2 text-xs shrink-0"
+                        title="Delete Theatre"
+                      >
+                        <FaTrash />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>

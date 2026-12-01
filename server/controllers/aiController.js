@@ -1,6 +1,7 @@
 import { getSupabase } from "../db/supabase.js";
 import { mapEventRow, mapMovieRow, mapVenueRow } from "../utils/mappers.js";
 import { SEAT_CATEGORIES, TOTAL_COLS, TOTAL_ROWS } from "../utils/pricing.js";
+import { mapTmdbCard, tmdbRequest } from "../utils/tmdb.js";
 import { getBookedSeatsForShow, getLiveHeldSeats } from "./seatController.js";
 
 const GEMINI_MODELS = [
@@ -84,14 +85,167 @@ const callGeminiIfConfigured = async (prompt) => {
   return { text: null, modelUsed: null };
 };
 
+const formatHistoryContext = (history = []) => {
+  if (!Array.isArray(history) || history.length === 0) return "";
+  const recent = history
+    .slice(-6)
+    .filter((m) => m && m.text)
+    .map((m) => `${m.role === "user" ? "User" : "Poppy"}: ${String(m.text).slice(0, 180)}`);
+  return recent.length > 0 ? `Recent chat context:\n${recent.join("\n")}\n` : "";
+};
+
+const extractOnlineSearchPhrase = (rawQuery) => {
+  const cleaned = rawQuery
+    .replace(
+      /\b(poppy|online|tmdb|reviews?|ratings?|overview|story|plot|trailer|should i watch|how is|what about|tell me about|search|find|show|movies?|films?|for|of|in|on|the|top|best|popular|latest|new|south indian?|tamil|telugu|malayalam|kannada|hindi|bollywood|english|hollywood|chart|charts)\b/gi,
+      " "
+    )
+    .replace(/[^a-zA-Z0-9\s:'-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned;
+};
+
+const runOnlinePoppy = async ({ rawQuery, lowerQuery, historyContext }) => {
+  const wantsReviews = /\b(review|reviews|rating|ratings|worth watching|good|bad|feedback|critics|audience)\b/i.test(
+    lowerQuery
+  );
+  const wantsSouth = /\b(south|tamil|telugu|malayalam|kannada|kollywood|tollywood|mollywood|sandalwood)\b/i.test(
+    lowerQuery
+  );
+  const wantsHindi = /\b(hindi|bollywood)\b/i.test(lowerQuery);
+  const wantsEnglish = /\b(english|hollywood)\b/i.test(lowerQuery);
+
+  const searchPhrase = extractOnlineSearchPhrase(rawQuery);
+  let tmdbResults = [];
+  let spotlightDetails = null;
+  let spotlightReviews = [];
+
+  if (searchPhrase.length >= 2) {
+    const searchData = await tmdbRequest(
+      `/search/movie?query=${encodeURIComponent(searchPhrase)}&include_adult=false&language=en-US&page=1`
+    );
+    tmdbResults = (searchData.results || []).slice(0, 6);
+  }
+
+  if (tmdbResults.length === 0) {
+    let discoverPath = "/movie/now_playing?region=IN&language=en-US&page=1";
+    if (wantsSouth) {
+      discoverPath =
+        "/discover/movie?with_original_language=ta|te|ml|kn&sort_by=popularity.desc&vote_count.gte=15&page=1";
+    } else if (wantsHindi) {
+      discoverPath =
+        "/discover/movie?with_original_language=hi&sort_by=popularity.desc&vote_count.gte=15&page=1";
+    } else if (wantsEnglish) {
+      discoverPath =
+        "/discover/movie?with_original_language=en&sort_by=popularity.desc&vote_count.gte=200&page=1";
+    }
+    const listData = await tmdbRequest(discoverPath);
+    tmdbResults = (listData.results || []).slice(0, 6);
+  }
+
+  const mappedCards = tmdbResults.map(mapTmdbCard);
+
+  if (mappedCards.length > 0 && (wantsReviews || searchPhrase.length >= 2)) {
+    const topId = mappedCards[0].tmdbId;
+    try {
+      const [detailData, reviewData] = await Promise.all([
+        tmdbRequest(`/movie/${topId}?append_to_response=credits&language=en-US`),
+        tmdbRequest(`/movie/${topId}/reviews?language=en-US&page=1`),
+      ]);
+      spotlightDetails = detailData;
+      spotlightReviews = (reviewData.results || []).slice(0, 3).map((r) => ({
+        author: r.author || "Critic",
+        rating: r.author_details?.rating ?? null,
+        excerpt: String(r.content || "").replace(/\s+/g, " ").slice(0, 260),
+      }));
+    } catch {
+      // Proceed cleanly even if individual movie reviews fail
+    }
+  }
+
+  const recommendations = mappedCards.map((card) => ({
+    kind: "tmdb",
+    id: card.tmdbId,
+    tmdbId: card.tmdbId,
+    title: card.title,
+    poster: card.poster,
+    subtitle: `${card.language} • ★ ${card.rating || "NR"} • ${
+      card.genres.slice(0, 2).join(" • ") || "Cinema"
+    }`,
+    meta: `${card.releaseYear} • Live TMDB`,
+    route: `/tmdb/${card.tmdbId}`,
+  }));
+
+  const reviewSummaryLines = spotlightReviews
+    .map(
+      (r) =>
+        `- Review by ${r.author}${r.rating ? ` (${r.rating}/10)` : ""}: "${r.excerpt}"`
+    )
+    .join("\n");
+
+  const llmPrompt = `You are Poppy (Online Mode), Ticketly's cinema expert connected to live TMDB data & online reviews.
+${historyContext}User asked: "${rawQuery}".
+Live TMDB matches:
+${recommendations
+  .map((r, idx) => {
+    const overview = mappedCards[idx]?.overview
+      ? ` — ${mappedCards[idx].overview.slice(0, 130)}`
+      : "";
+    return `- ${r.title} (${r.subtitle}, ${r.meta})${overview}`;
+  })
+  .join("\n")}
+${spotlightDetails?.tagline ? `Top movie tagline: "${spotlightDetails.tagline}"` : ""}
+${reviewSummaryLines ? `Online TMDB reviews for ${mappedCards[0]?.title}:\n${reviewSummaryLines}` : ""}
+Give a clear, friendly 2-4 sentence answer using ONLY the TMDB facts and online reviews above. Mention ratings and audience feedback if available, and invite the user to tap a card to view full reviews or book tickets on Ticketly.`;
+
+  const aiResult = await callGeminiIfConfigured(llmPrompt);
+
+  let fallbackReply = "";
+  if (recommendations.length > 0) {
+    const top = mappedCards[0];
+    if (spotlightReviews.length > 0) {
+      fallbackReply = `**${top.title}** (${top.language}, ${top.releaseYear}) holds **★ ${top.rating || "NR"}/10** on TMDB across ${top.voteCount} votes. Online review highlight (${spotlightReviews[0].author}): "${spotlightReviews[0].excerpt}..." Tap the card below to read all reviews or book tickets!`;
+    } else {
+      fallbackReply = `Here ${recommendations.length === 1 ? "is" : "are"} ${
+        recommendations.length
+      } live TMDB pick${recommendations.length === 1 ? "" : "s"} — led by **${top.title}** (${
+        top.language
+      }, ★ ${top.rating || "NR"}). Tap any movie card below to read online reviews, watch the trailer, or book tickets!`;
+    }
+  } else {
+    fallbackReply = `I couldn't find live TMDB matches for "${rawQuery}". Try a movie name (like "Pushpa 2" or "Dune") or ask for "top South Indian movies", "Hindi hits", or "popular English movies"!`;
+  }
+
+  return {
+    reply: aiResult.text || fallbackReply,
+    recommendations,
+    poweredBy: aiResult.modelUsed ? `${aiResult.modelUsed} • tmdb` : "tmdb-live",
+    mode: "online",
+  };
+};
+
 export const aiConciergeController = async (req, res) => {
   try {
     const rawQuery = (req.body?.query || "").trim();
+    const mode = req.body?.mode === "online" ? "online" : "local";
+    const history = Array.isArray(req.body?.history) ? req.body.history : [];
     if (!rawQuery) {
       return res.status(400).json({ error: "Please enter a question or search." });
     }
 
     const lowerQuery = rawQuery.toLowerCase();
+    const historyContext = formatHistoryContext(history);
+
+    if (mode === "online") {
+      const onlineResponse = await runOnlinePoppy({
+        rawQuery,
+        lowerQuery,
+        historyContext,
+      });
+      return res.json(onlineResponse);
+    }
+
     const faqReply = matchAppHelpFaq(lowerQuery);
     const isHelpQuestion =
       Boolean(faqReply) &&
@@ -101,20 +255,21 @@ export const aiConciergeController = async (req, res) => {
 
     if (isHelpQuestion) {
       const llmHelp = await callGeminiIfConfigured(
-        `You are Poppy, the friendly, concise help assistant for Ticketly (a movie & live show ticketing app).
-User asked: "${rawQuery}".
-Facts about our app:
+        `You are Poppy (Local Ticketly Mode), the friendly help assistant for Ticketly (a movie & live show ticketing app).
+${historyContext}User asked: "${rawQuery}".
+Facts about Ticketly:
 - Auth: Passwordless Google OAuth and DAuth SSO only.
 - Seat holds: Live Socket.io seat locks last 10 minutes during checkout.
 - Payments: Server-verified Cashfree UPI checkout; Pending tickets can be resumed or cancelled in My Tickets.
 - QR Passes: Confirmed bookings have a digital QR E-Ticket in My Tickets verified by Owners at the gate.
-- Partner Hub: Customers can request Partner access at /owner; once approved by Admin, they can publish shows, add venues, and scan tickets.
+- Partner Hub: Customers can request Partner access at /owner; once approved by Admin, they can add movies, theatres, publish shows, and scan tickets.
 Reply in 2 short, friendly sentences.`
       );
       return res.json({
         reply: llmHelp.text || faqReply,
         recommendations: [],
-        poweredBy: llmHelp.modelUsed || "poppy-help",
+        poweredBy: llmHelp.modelUsed || "poppy-local",
+        mode: "local",
       });
     }
 
@@ -135,7 +290,7 @@ Reply in 2 short, friendly sentences.`
       .filter(
         (t) =>
           t.length > 2 &&
-          !["the", "for", "and", "with", "under", "show", "find", "me", "poppy"].includes(
+          !["the", "for", "and", "with", "under", "show", "find", "me", "poppy", "local"].includes(
             t
           )
       );
@@ -208,27 +363,29 @@ Reply in 2 short, friendly sentences.`
 
     let aiResult = { text: null, modelUsed: null };
     if (recommendations.length > 0 || faqReply) {
-      const llmPrompt = `You are Poppy, Ticketly's friendly ticket buddy. User asked: "${rawQuery}".
+      const llmPrompt = `You are Poppy (Local Ticketly Mode), Ticketly's friendly ticket buddy.
+${historyContext}User asked: "${rawQuery}".
 ${faqReply ? `Helpful app note: ${faqReply}` : ""}
-Only reference these real matches from our Supabase catalog (do NOT invent titles, prices, or venues):
+Only reference these real matches from Ticketly's local database (do NOT invent titles, prices, or venues):
 ${recommendations.map((r) => `- [${r.kind}] ${r.title} (${r.subtitle}, ${r.meta})`).join("\n")}
-Active theatres: ${venues.map((v) => `${v.name} (${v.city})`).join(", ")}.
-Write a warm 2-sentence answer highlighting the best options.`;
+Active theatres on Ticketly: ${venues.map((v) => `${v.name} (${v.city})`).join(", ")}.
+Write a warm 2-sentence answer highlighting the best local booking options.`;
       aiResult = await callGeminiIfConfigured(llmPrompt);
     }
 
     const fallbackReply = faqReply
       ? faqReply
       : recommendations.length > 0
-      ? `Here are ${recommendations.length} live pick${
+      ? `Here are ${recommendations.length} local Ticketly pick${
           recommendations.length === 1 ? "" : "s"
-        } I found for "${rawQuery}"! Tap any card below to check showtimes or grab seats.`
-      : `I couldn't find an exact match for "${rawQuery}". Try asking for a genre (like "Sci-Fi" or "Horror"), a city ("Chennai", "Coimbatore"), or "free concerts"!`;
+        } for "${rawQuery}"! Tap any card below to book tickets or switch me to Online mode for global TMDB charts & reviews.`
+      : `I couldn't find "${rawQuery}" in Ticketly's local shows yet. Try switching to **Online** mode above to search global TMDB movies & reviews, or ask for genres like "Sci-Fi", "Chennai", or "free concerts"!`;
 
     res.json({
       reply: aiResult.text || fallbackReply,
       recommendations,
-      poweredBy: aiResult.modelUsed || "poppy-index",
+      poweredBy: aiResult.modelUsed || "poppy-local",
+      mode: "local",
     });
   } catch (err) {
     console.error("Poppy AI error:", err);

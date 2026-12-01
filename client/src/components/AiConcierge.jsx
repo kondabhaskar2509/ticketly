@@ -1,24 +1,42 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { FaArrowRight, FaCommentDots, FaPaperPlane, FaRobot, FaTimes } from "react-icons/fa";
+import {
+  FaArrowRight,
+  FaCommentDots,
+  FaDatabase,
+  FaGlobeAsia,
+  FaPaperPlane,
+  FaRobot,
+  FaTimes,
+} from "react-icons/fa";
 
-const QUICK_PROMPTS = [
-  "New 2024 sci-fi or action movies",
-  "Free concerts in Chennai",
-  "How do QR e-tickets work?",
-  "How long are seats locked?",
-];
+const QUICK_PROMPTS_BY_MODE = {
+  local: [
+    "New 2024 sci-fi or action movies",
+    "Free concerts in Chennai",
+    "How do QR e-tickets work?",
+    "How long are seats locked?",
+  ],
+  online: [
+    "Top South Indian movies right now",
+    "Best trending Hindi hits",
+    "Popular English movies on TMDB",
+    "Reviews for Dune Part Two",
+  ],
+};
 
 const INITIAL_MESSAGES = [
   {
     role: "bot",
-    text: "Hi! I'm Poppy, your Ticketly buddy. Ask me for movie or concert picks, theatre tips, or help with bookings and QR passes!",
+    mode: "local",
+    text: "Hi! I'm Poppy, your Ticketly buddy. Switch between Local (Ticketly shows & help) and Online (live TMDB charts, ratings & reviews) anytime!",
     recommendations: [],
   },
 ];
 
 const AiConcierge = ({ open, onOpen, onClose }) => {
   const navigate = useNavigate();
+  const [mode, setMode] = useState("local");
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [messages, setMessages] = useState(INITIAL_MESSAGES);
@@ -34,24 +52,30 @@ const AiConcierge = ({ open, onOpen, onClose }) => {
     const q = (textToSend ?? query).trim();
     if (!q || loading) return;
 
+    const historySnapshot = messages.slice(-6).map((m) => ({
+      role: m.role === "user" ? "user" : "assistant",
+      text: m.text,
+    }));
+
     setQuery("");
-    setMessages((prev) => [...prev, { role: "user", text: q }]);
+    setMessages((prev) => [...prev, { role: "user", mode, text: q }]);
     setLoading(true);
 
     try {
       const res = await fetch(`${process.env.BACKEND}/ai/concierge`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: q }),
+        body: JSON.stringify({ query: q, mode, history: historySnapshot }),
       });
       const data = await res.json();
       setMessages((prev) => [
         ...prev,
         {
           role: "bot",
+          mode: data.mode || mode,
           text:
             data.reply ||
-            "I couldn't find an exact answer right now—try asking about a genre, city, or booking step!",
+            "I couldn't find an exact answer right now—try asking about a genre, city, or movie review!",
           recommendations: data.recommendations || [],
           poweredBy: data.poweredBy,
         },
@@ -61,6 +85,7 @@ const AiConcierge = ({ open, onOpen, onClose }) => {
         ...prev,
         {
           role: "bot",
+          mode,
           text: "Oops! I couldn't reach the server right now. Make sure the backend is running on port 5000.",
           recommendations: [],
         },
@@ -91,33 +116,63 @@ const AiConcierge = ({ open, onOpen, onClose }) => {
 
       {/* Floating Chat Window */}
       {open && (
-        <div className="fixed bottom-5 right-5 z-[95] w-[calc(100vw-2.5rem)] sm:w-[400px] h-[540px] max-h-[82vh] rounded-3xl bg-[#070d0a]/95 backdrop-blur-xl border border-emerald-500/35 shadow-[0_24px_70px_rgba(0,0,0,0.85)] flex flex-col overflow-hidden">
+        <div className="fixed bottom-5 right-5 z-[95] w-[calc(100vw-2.5rem)] sm:w-[410px] h-[560px] max-h-[84vh] rounded-3xl bg-[#070d0a]/95 backdrop-blur-xl border border-emerald-500/35 shadow-[0_24px_70px_rgba(0,0,0,0.85)] flex flex-col overflow-hidden">
           {/* Header */}
-          <div className="flex items-center justify-between px-4 py-3.5 bg-gradient-to-r from-emerald-500/20 via-[#0a130f] to-[#0a130f] border-b border-emerald-500/20">
-            <div className="flex items-center gap-2.5">
-              <span className="w-9 h-9 rounded-2xl bg-emerald-500 text-emerald-950 flex items-center justify-center shadow-[0_0_15px_rgba(16,185,129,0.5)]">
-                <FaRobot />
-              </span>
-              <div>
-                <h3 className="font-display font-bold text-white text-sm flex items-center gap-2">
-                  Poppy
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                    Online
-                  </span>
-                </h3>
-                <p className="text-[11px] text-zinc-400">
-                  Your AI ticket &amp; show buddy
-                </p>
+          <div className="px-4 py-3 bg-gradient-to-r from-emerald-500/20 via-[#0a130f] to-[#0a130f] border-b border-emerald-500/20 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <span className="w-9 h-9 rounded-2xl bg-emerald-500 text-emerald-950 flex items-center justify-center shadow-[0_0_15px_rgba(16,185,129,0.5)]">
+                  <FaRobot />
+                </span>
+                <div>
+                  <h3 className="font-display font-bold text-white text-sm flex items-center gap-2">
+                    Poppy
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      {mode === "online" ? "Online TMDB" : "Local DB"}
+                    </span>
+                  </h3>
+                  <p className="text-[11px] text-zinc-400">
+                    {mode === "online"
+                      ? "Live global charts, ratings & reviews"
+                      : "Ticketly catalog & instant help"}
+                  </p>
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 cursor-pointer"
+                aria-label="Minimize Poppy chat"
+              >
+                <FaTimes />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 cursor-pointer"
-              aria-label="Minimize Poppy chat"
-            >
-              <FaTimes />
-            </button>
+
+            {/* Mode Switcher */}
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#060b08] border border-emerald-500/20">
+              <button
+                type="button"
+                onClick={() => setMode("local")}
+                className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                  mode === "local"
+                    ? "bg-emerald-500 text-emerald-950 shadow-sm"
+                    : "text-zinc-400 hover:text-white"
+                }`}
+              >
+                <FaDatabase className="text-[10px]" /> Local Shows
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode("online")}
+                className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                  mode === "online"
+                    ? "bg-emerald-500 text-emerald-950 shadow-sm"
+                    : "text-zinc-400 hover:text-white"
+                }`}
+              >
+                <FaGlobeAsia className="text-[10px]" /> Online &amp; Reviews
+              </button>
+            </div>
           </div>
 
           {/* Messages */}
@@ -151,14 +206,20 @@ const AiConcierge = ({ open, onOpen, onClose }) => {
                         }}
                         className="w-full flex items-center gap-2.5 p-2.5 rounded-xl bg-[#0b120f] border border-emerald-500/20 hover:border-emerald-400/60 text-left transition group cursor-pointer"
                       >
-                        <img
-                          src={item.poster}
-                          alt={item.title}
-                          className="w-10 h-14 rounded-lg object-cover shrink-0 bg-zinc-900"
-                        />
+                        {item.poster ? (
+                          <img
+                            src={item.poster}
+                            alt={item.title}
+                            className="w-10 h-14 rounded-lg object-cover shrink-0 bg-zinc-900"
+                          />
+                        ) : (
+                          <div className="w-10 h-14 rounded-lg bg-zinc-900 border border-white/10 shrink-0 flex items-center justify-center text-[10px] text-zinc-500 font-mono">
+                            TMDB
+                          </div>
+                        )}
                         <div className="flex-1 min-w-0">
                           <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
-                            {item.kind}
+                            {item.kind === "tmdb" ? "TMDB Live" : item.kind}
                           </span>
                           <h4 className="font-semibold text-white text-xs truncate mt-0.5">
                             {item.title}
@@ -187,7 +248,7 @@ const AiConcierge = ({ open, onOpen, onClose }) => {
 
           {/* Quick Chips */}
           <div className="px-3 py-2 border-t border-white/5 flex gap-1.5 overflow-x-auto bg-[#09110d]">
-            {QUICK_PROMPTS.map((sample) => (
+            {(QUICK_PROMPTS_BY_MODE[mode] || QUICK_PROMPTS_BY_MODE.local).map((sample) => (
               <button
                 key={sample}
                 type="button"

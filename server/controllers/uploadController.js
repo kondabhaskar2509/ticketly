@@ -1,11 +1,23 @@
 import multer from "multer";
 import cloudinary from "cloudinary";
 
-cloudinary.v2.config({
-  cloud_name: process.env.CLOUD_NAME,
-  api_key: process.env.API_KEY,
-  api_secret: process.env.API_SECRET,
-});
+const ensureCloudinaryConfig = () => {
+  const cloudName = process.env.CLOUD_NAME;
+  const apiKey = process.env.API_KEY;
+  const apiSecret = process.env.API_SECRET;
+
+  if (!cloudName || !apiKey || !apiSecret) {
+    throw new Error(
+      "Cloudinary credentials (CLOUD_NAME, API_KEY, API_SECRET) are missing in server/.env"
+    );
+  }
+
+  cloudinary.v2.config({
+    cloud_name: cloudName,
+    api_key: apiKey,
+    api_secret: apiSecret,
+  });
+};
 
 const ALLOWED_MIME = new Set([
   "image/jpeg",
@@ -39,6 +51,8 @@ const uploadBufferToCloudinary = (buffer, folder) =>
 
 export const uploadImageController = async (req, res) => {
   try {
+    ensureCloudinaryConfig();
+
     if (!req.file || !req.file.buffer) {
       return res.status(400).json({
         status: "error",

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { FaClock, FaFilm, FaSearch } from "react-icons/fa";
 import { Reveal } from "../components/ui/Reveal";
+import TmdbChartsSection from "../components/TmdbChartsSection";
 
 const Movies = () => {
   const navigate = useNavigate();
@@ -151,6 +152,11 @@ const Movies = () => {
           ))}
         </div>
       )}
+
+      {/* Separate Live TMDB Regional & Global Charts Section */}
+      <div className="pt-12 border-t border-emerald-500/15">
+        <TmdbChartsSection limit={10} compact />
+      </div>
     </div>
   );
 };

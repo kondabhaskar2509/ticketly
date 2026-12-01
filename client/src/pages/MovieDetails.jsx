@@ -3,7 +3,10 @@ import { useNavigate, useParams } from "react-router-dom";
 import {
   FaArrowLeft,
   FaClock,
+  FaCommentAlt,
   FaFilm,
+  FaPlay,
+  FaStar,
   FaTicketAlt,
   FaUserTie,
 } from "react-icons/fa";
@@ -19,16 +22,30 @@ const MovieDetails = () => {
 
   const [movie, setMovie] = useState(null);
   const [similar, setSimilar] = useState([]);
+  const [tmdbOnline, setTmdbOnline] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let active = true;
     setLoading(true);
+    setTmdbOnline(null);
     Promise.all([
       fetch(`${process.env.BACKEND}/movies/${id}`).then((r) => (r.ok ? r.json() : null)),
       fetch(`${process.env.BACKEND}/movies`).then((r) => (r.ok ? r.json() : [])),
     ])
       .then(([movieDoc, allMovies]) => {
+        if (!active) return;
         setMovie(movieDoc);
+        if (movieDoc?.title) {
+          const params = new URLSearchParams({ title: movieDoc.title });
+          if (movieDoc.releaseYear) params.set("year", String(movieDoc.releaseYear));
+          fetch(`${process.env.BACKEND}/tmdb/reviews?${params.toString()}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((revData) => {
+              if (active && revData) setTmdbOnline(revData);
+            })
+            .catch(() => {});
+        }
         if (movieDoc && Array.isArray(allMovies)) {
           const genres = new Set(movieDoc.genres || []);
           const picks = allMovies
@@ -43,8 +60,15 @@ const MovieDetails = () => {
           setSimilar(picks);
         }
       })
-      .catch(() => setMovie(null))
-      .finally(() => setLoading(false));
+      .catch(() => {
+        if (active) setMovie(null);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [id]);
 
   if (loading) {
@@ -137,6 +161,12 @@ const MovieDetails = () => {
                       <FaUserTie className="text-emerald-400" /> Dir. {movie.director}
                     </span>
                   )}
+                  {tmdbOnline?.rating > 0 && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-400/30 font-semibold">
+                      <FaStar className="text-xs" /> {tmdbOnline.rating}/10 TMDB
+                      {tmdbOnline.voteCount > 0 ? ` (${tmdbOnline.voteCount})` : ""}
+                    </span>
+                  )}
                 </div>
               </Reveal>
 
@@ -166,18 +196,81 @@ const MovieDetails = () => {
               </Reveal>
 
               <Reveal delay={260}>
-                <button
-                  type="button"
-                  onClick={handleBook}
-                  className="btn-primary py-3.5 px-8 text-base"
-                >
-                  <FaTicketAlt /> Select Theatre & Showtime
-                </button>
+                <div className="flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={handleBook}
+                    className="btn-primary py-3.5 px-8 text-base"
+                  >
+                    <FaTicketAlt /> Select Theatre & Showtime
+                  </button>
+                  {tmdbOnline?.trailerKey && (
+                    <a
+                      href={`https://www.youtube.com/watch?v=${tmdbOnline.trailerKey}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn-secondary py-3.5 px-6 text-sm inline-flex items-center gap-2"
+                    >
+                      <FaPlay className="text-xs text-emerald-400" /> Watch Trailer
+                    </a>
+                  )}
+                </div>
               </Reveal>
             </div>
           </div>
         </div>
       </div>
+
+      {/* Online TMDB Reviews */}
+      {tmdbOnline && (
+        <section className="max-w-6xl mx-auto px-4 sm:px-6 pt-12 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-mono uppercase tracking-widest text-emerald-400">
+                Online Reception
+              </p>
+              <h2 className="text-xl sm:text-2xl font-bold text-white mt-1 flex items-center gap-2">
+                <FaCommentAlt className="text-emerald-400 text-base" /> Critic &amp; Audience Reviews
+              </h2>
+            </div>
+            {tmdbOnline.tmdbId && (
+              <button
+                type="button"
+                onClick={() => navigate(`/tmdb/${tmdbOnline.tmdbId}`)}
+                className="text-xs font-semibold text-emerald-400 hover:text-emerald-300 cursor-pointer"
+              >
+                Open Full TMDB Sheet →
+              </button>
+            )}
+          </div>
+
+          {Array.isArray(tmdbOnline.reviews) && tmdbOnline.reviews.length > 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              {tmdbOnline.reviews.map((rev) => (
+                <div key={rev.id} className="glass-panel p-5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-sm text-white">{rev.author}</span>
+                    {rev.rating !== null && rev.rating !== undefined && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-xs font-semibold border border-amber-400/25">
+                        <FaStar className="text-[10px]" /> {rev.rating}/10
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-sm text-zinc-300 leading-relaxed line-clamp-6 whitespace-pre-line">
+                    {rev.content}
+                  </p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="emerald-card p-5 text-sm text-zinc-400">
+              {tmdbOnline.rating > 0
+                ? `Rated ★ ${tmdbOnline.rating}/10 on TMDB across ${tmdbOnline.voteCount || 0} votes. No written TMDB reviews yet.`
+                : "No written online reviews found on TMDB for this title yet."}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Similar Movies */}
       {similar.length > 0 && (

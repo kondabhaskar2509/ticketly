@@ -6,6 +6,13 @@ export const setupDataRoutes = (router) => {
     dataController.getMoviesController(req, res)
   );
 
+  router.get(
+    "/owner/movies",
+    verifyJWT,
+    requireRole("owner", "admin"),
+    (req, res) => dataController.getOwnerMoviesController(req, res)
+  );
+
   router.get("/movies/:id", (req, res) =>
     dataController.getMovieByIdController(req, res)
   );
@@ -22,12 +29,33 @@ export const setupDataRoutes = (router) => {
     dataController.getVenuesController(req, res)
   );
 
-  router.post("/movies", verifyJWT, requireRole("admin"), (req, res) =>
+  // Public TMDB Charts & Reviews
+  router.get("/tmdb/charts", (req, res) =>
+    dataController.getTmdbChartsController(req, res)
+  );
+
+  router.get("/tmdb/reviews", (req, res) =>
+    dataController.getTmdbReviewsByTitleController(req, res)
+  );
+
+  router.get("/tmdb/movie/:tmdbId", (req, res) =>
+    dataController.getTmdbMovieDetailsController(req, res)
+  );
+
+  router.post("/tmdb/book", verifyJWT, (req, res) =>
+    dataController.bookTmdbMovieController(req, res)
+  );
+
+  // Movies: Owner & Admin management (deletion scoped by ownership for owners)
+  router.post("/movies", verifyJWT, requireRole("owner", "admin"), (req, res) =>
     dataController.createMovieController(req, res)
   );
 
-  router.delete("/movies/:id", verifyJWT, requireRole("admin"), (req, res) =>
-    dataController.deleteMovieController(req, res)
+  router.delete(
+    "/movies/:id",
+    verifyJWT,
+    requireRole("owner", "admin"),
+    (req, res) => dataController.deleteMovieController(req, res)
   );
 
   router.get(

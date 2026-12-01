@@ -1,9 +1,10 @@
 import { getSupabase } from "../db/supabase.js";
-import { getAdminEmail } from "../middleware.js";
+import { isAdminEmail } from "../middleware.js";
 import { mapEventRow, mapMovieRow, mapVenueRow } from "../utils/mappers.js";
+import { LANG_LABELS, mapTmdbCard, TMDB_GENRES, tmdbRequest } from "../utils/tmdb.js";
 
 const isAdminUser = (user) =>
-  user?.role === "admin" || user?.email?.toLowerCase() === getAdminEmail();
+  user?.role === "admin" || isAdminEmail(user?.email);
 
 const getNextNumericId = async (table) => {
   const supabase = getSupabase();
@@ -28,6 +29,27 @@ export const getMoviesController = async (req, res) => {
   } catch (err) {
     console.error("Error fetching movies:", err);
     res.status(500).json({ error: "Failed to fetch movies" });
+  }
+};
+
+export const getOwnerMoviesController = async (req, res) => {
+  try {
+    const supabase = getSupabase();
+    let query = supabase
+      .from("movies")
+      .select("*")
+      .order("id", { ascending: false });
+
+    if (!isAdminUser(req.user)) {
+      query = query.eq("created_by", req.user?.email?.toLowerCase());
+    }
+
+    const { data, error } = await query;
+    if (error) throw error;
+    res.json((data || []).map(mapMovieRow));
+  } catch (err) {
+    console.error("Error fetching owner movies:", err);
+    res.status(500).json({ error: "Failed to fetch partner movies" });
   }
 };
 
@@ -76,7 +98,7 @@ export const createMovieController = async (req, res) => {
         duration: Number(movie.duration) || 120,
         release_year: Number(movie.releaseYear) || new Date().getFullYear(),
         description: movie.description || "",
-        created_by: req.user?.email || null,
+        created_by: req.user?.email?.toLowerCase() || null,
       })
       .select("*")
       .single();
@@ -94,16 +116,25 @@ export const deleteMovieController = async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     const supabase = getSupabase();
-    const { data, error } = await supabase
+    const { data: existing, error: findErr } = await supabase
       .from("movies")
-      .delete()
+      .select("*")
       .eq("id", id)
-      .select("id");
+      .maybeSingle();
 
-    if (error) throw error;
-    if (!data || data.length === 0) {
+    if (findErr || !existing) {
       return res.status(404).json({ error: "Movie not found" });
     }
+
+    if (
+      !isAdminUser(req.user) &&
+      existing.created_by?.toLowerCase() !== req.user?.email?.toLowerCase()
+    ) {
+      return res.status(403).json({ error: "You can only delete your own movies" });
+    }
+
+    const { error: delErr } = await supabase.from("movies").delete().eq("id", id);
+    if (delErr) throw delErr;
     res.json({ status: "success" });
   } catch (err) {
     console.error("Error deleting movie:", err);
@@ -321,48 +352,48 @@ export const deleteVenueController = async (req, res) => {
   }
 };
 
-// Live TMDB Now Playing Sync (uses TMDB_READ_ACCESS_TOKEN or TMDB_API_KEY)
-const TMDB_GENRES = {
-  28: "Action",
-  12: "Adventure",
-  16: "Animation",
-  35: "Comedy",
-  80: "Crime",
-  18: "Drama",
-  27: "Horror",
-  10749: "Romance",
-  878: "Sci-Fi",
-  53: "Thriller",
-  36: "Historical",
-  14: "Adventure",
-  9648: "Thriller",
-};
+// Live TMDB Charts, Reviews & Booking Import
+let chartsCache = { data: null, expiresAt: 0 };
 
-const tmdbRequest = async (pathAndQuery) => {
-  const token = process.env.TMDB_READ_ACCESS_TOKEN;
-  const apiKey = process.env.TMDB_API_KEY;
-  if (!token && !apiKey) {
-    throw new Error("TMDB credentials are not configured in server/.env");
-  }
+const buildMovieRecordFromTmdb = async (tmdbId, createdBy) => {
+  const d = await tmdbRequest(`/movie/${tmdbId}?append_to_response=credits`);
+  const crew = d.credits?.crew || [];
+  const dir = crew.find((c) => c.job === "Director");
+  const wr = crew.find((c) => c.department === "Writing");
+  const actors = (d.credits?.cast || []).slice(0, 4).map((a) => a.name);
+  const mappedGenres = Array.from(
+    new Set(
+      (d.genres || [])
+        .map((g) => TMDB_GENRES[g.id] || g.name)
+        .filter(Boolean)
+    )
+  ).slice(0, 3);
 
-  const sep = pathAndQuery.includes("?") ? "&" : "?";
-  const url = token
-    ? `https://api.themoviedb.org/3${pathAndQuery}`
-    : `https://api.themoviedb.org/3${pathAndQuery}${sep}api_key=${encodeURIComponent(
-        apiKey
-      )}`;
+  const supabase = getSupabase();
+  const nextId = await getNextNumericId("movies");
 
-  const res = await fetch(url, {
-    headers: {
-      Accept: "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.status_message || `TMDB API error (${res.status})`);
-  }
-  return data;
+  const { data: inserted, error } = await supabase
+    .from("movies")
+    .insert({
+      id: nextId,
+      title: d.title,
+      poster: d.poster_path ? `https://image.tmdb.org/t/p/w500${d.poster_path}` : "",
+      genres: mappedGenres.length > 0 ? mappedGenres : ["Drama"],
+      actors,
+      writer: wr?.name || "TMDB Featured",
+      director: dir?.name || "TMDB Featured",
+      duration: Number(d.runtime) || 135,
+      release_year: d.release_date
+        ? Number(d.release_date.slice(0, 4))
+        : new Date().getFullYear(),
+      description: d.overview || "",
+      created_by: createdBy || "tmdb-sync",
+    })
+    .select("*")
+    .single();
+
+  if (error) throw error;
+  return mapMovieRow(inserted);
 };
 
 export const syncTmdbNowPlaying = async ({
@@ -384,68 +415,213 @@ export const syncTmdbNowPlaying = async ({
     (existingMovies || []).map((m) => m.title.toLowerCase())
   );
 
-  let nextId = await getNextNumericId("movies");
-  const toInsert = [];
-
+  const importedTitles = [];
   for (const m of (data.results || []).slice(0, limit)) {
     if (!m.poster_path || !m.title || !m.overview?.trim()) continue;
     if (existingTitles.has(m.title.toLowerCase())) continue;
-
-    let director = "TMDB Featured";
-    let writer = "TMDB Featured";
-    let actors = [];
-    let duration = 135;
-
-    try {
-      const d = await tmdbRequest(
-        `/movie/${m.id}?append_to_response=credits`
-      );
-      if (d.runtime) duration = Number(d.runtime);
-      const crew = d.credits?.crew || [];
-      const dir = crew.find((c) => c.job === "Director");
-      const wr = crew.find((c) => c.department === "Writing");
-      if (dir?.name) director = dir.name;
-      if (wr?.name) writer = wr.name;
-      actors = (d.credits?.cast || []).slice(0, 4).map((a) => a.name);
-    } catch {
-      // Keep base metadata if detail call fails
-    }
-
-    const mappedGenres = Array.from(
-      new Set(
-        (m.genre_ids || [])
-          .map((gid) => TMDB_GENRES[gid])
-          .filter(Boolean)
-      )
-    ).slice(0, 3);
-
-    toInsert.push({
-      id: nextId++,
-      title: m.title,
-      poster: `https://image.tmdb.org/t/p/w500${m.poster_path}`,
-      genres: mappedGenres.length > 0 ? mappedGenres : ["Drama"],
-      actors,
-      writer,
-      director,
-      duration,
-      release_year: m.release_date
-        ? Number(m.release_date.slice(0, 4))
-        : new Date().getFullYear(),
-      description: m.overview || "",
-      created_by: createdBy,
-    });
+    await buildMovieRecordFromTmdb(m.id, createdBy);
     existingTitles.add(m.title.toLowerCase());
-  }
-
-  if (toInsert.length > 0) {
-    const { error } = await supabase.from("movies").insert(toInsert);
-    if (error) throw error;
+    importedTitles.push(m.title);
   }
 
   return {
-    importedCount: toInsert.length,
-    importedTitles: toInsert.map((m) => m.title),
+    importedCount: importedTitles.length,
+    importedTitles,
   };
+};
+
+export const getTmdbChartsController = async (req, res) => {
+  try {
+    if (chartsCache.data && Date.now() < chartsCache.expiresAt) {
+      return res.json(chartsCache.data);
+    }
+
+    const [southRes, hindiRes, englishRes, nowPlayingRes] = await Promise.all([
+      tmdbRequest(
+        "/discover/movie?with_original_language=ta|te|ml|kn&sort_by=popularity.desc&primary_release_date.gte=2023-01-01&vote_count.gte=5&page=1"
+      ),
+      tmdbRequest(
+        "/discover/movie?with_original_language=hi&sort_by=popularity.desc&primary_release_date.gte=2023-01-01&vote_count.gte=5&page=1"
+      ),
+      tmdbRequest(
+        "/discover/movie?with_original_language=en&sort_by=popularity.desc&primary_release_date.gte=2024-01-01&vote_count.gte=50&page=1"
+      ),
+      tmdbRequest("/movie/now_playing?region=IN&page=1"),
+    ]);
+
+    const formatList = (items = []) =>
+      items
+        .filter((m) => m.poster_path && m.title)
+        .slice(0, 10)
+        .map(mapTmdbCard);
+
+    const payload = {
+      southIndian: formatList(southRes.results),
+      hindi: formatList(hindiRes.results),
+      english: formatList(englishRes.results),
+      nowPlaying: formatList(nowPlayingRes.results),
+      updatedAt: new Date().toISOString(),
+    };
+
+    chartsCache = {
+      data: payload,
+      expiresAt: Date.now() + 15 * 60 * 1000,
+    };
+
+    res.json(payload);
+  } catch (err) {
+    console.error("TMDB charts error:", err);
+    res.status(500).json({ error: err.message || "Failed to load TMDB charts" });
+  }
+};
+
+export const getTmdbMovieDetailsController = async (req, res) => {
+  try {
+    const tmdbId = parseInt(req.params.tmdbId, 10);
+    if (Number.isNaN(tmdbId)) {
+      return res.status(400).json({ error: "Invalid TMDB ID" });
+    }
+
+    const d = await tmdbRequest(
+      `/movie/${tmdbId}?append_to_response=credits,reviews,videos`
+    );
+
+    const crew = d.credits?.crew || [];
+    const director = crew.find((c) => c.job === "Director")?.name || "";
+    const writer = crew.find((c) => c.department === "Writing")?.name || "";
+    const actors = (d.credits?.cast || []).slice(0, 8).map((a) => ({
+      name: a.name,
+      character: a.character || "",
+      profile: a.profile_path
+        ? `https://image.tmdb.org/t/p/w185${a.profile_path}`
+        : null,
+    }));
+
+    const trailer = (d.videos?.results || []).find(
+      (v) => v.site === "YouTube" && (v.type === "Trailer" || v.type === "Teaser")
+    );
+
+    const reviews = (d.reviews?.results || []).slice(0, 6).map((r) => ({
+      id: r.id,
+      author: r.author || r.author_details?.username || "Viewer",
+      rating: r.author_details?.rating || null,
+      content: r.content,
+      createdAt: r.created_at,
+    }));
+
+    const supabase = getSupabase();
+    const { data: localMovie } = await supabase
+      .from("movies")
+      .select("id")
+      .ilike("title", d.title)
+      .maybeSingle();
+
+    res.json({
+      tmdbId: d.id,
+      localMovieId: localMovie?.id || null,
+      title: d.title,
+      tagline: d.tagline || "",
+      poster: d.poster_path ? `https://image.tmdb.org/t/p/w500${d.poster_path}` : "",
+      backdrop: d.backdrop_path
+        ? `https://image.tmdb.org/t/p/w1280${d.backdrop_path}`
+        : "",
+      rating: d.vote_average ? Number(Number(d.vote_average).toFixed(1)) : 0,
+      voteCount: d.vote_count || 0,
+      language:
+        LANG_LABELS[d.original_language] ||
+        d.original_language?.toUpperCase() ||
+        "Global",
+      duration: Number(d.runtime) || 135,
+      releaseDate: d.release_date || "",
+      releaseYear: d.release_date
+        ? Number(d.release_date.slice(0, 4))
+        : new Date().getFullYear(),
+      genres: (d.genres || []).map((g) => g.name).slice(0, 4),
+      description: d.overview || "",
+      director,
+      writer,
+      actors,
+      trailerKey: trailer?.key || null,
+      reviews,
+    });
+  } catch (err) {
+    console.error("TMDB movie details error:", err);
+    res.status(500).json({ error: err.message || "Failed to load TMDB movie details" });
+  }
+};
+
+export const getTmdbReviewsByTitleController = async (req, res) => {
+  try {
+    const title = (req.query.title || "").trim();
+    const year = req.query.year ? Number(req.query.year) : null;
+    if (!title) {
+      return res.status(400).json({ error: "title query parameter is required" });
+    }
+
+    const searchRes = await tmdbRequest(
+      `/search/movie?query=${encodeURIComponent(title)}${
+        year ? `&year=${year}` : ""
+      }&page=1`
+    );
+    const match = (searchRes.results || [])[0];
+    if (!match) {
+      return res.json({ tmdbId: null, rating: 0, voteCount: 0, reviews: [], trailerKey: null });
+    }
+
+    const d = await tmdbRequest(
+      `/movie/${match.id}?append_to_response=reviews,videos`
+    );
+    const trailer = (d.videos?.results || []).find(
+      (v) => v.site === "YouTube" && (v.type === "Trailer" || v.type === "Teaser")
+    );
+
+    res.json({
+      tmdbId: d.id,
+      rating: d.vote_average ? Number(Number(d.vote_average).toFixed(1)) : 0,
+      voteCount: d.vote_count || 0,
+      trailerKey: trailer?.key || null,
+      reviews: (d.reviews?.results || []).slice(0, 5).map((r) => ({
+        id: r.id,
+        author: r.author || r.author_details?.username || "Viewer",
+        rating: r.author_details?.rating || null,
+        content: r.content,
+        createdAt: r.created_at,
+      })),
+    });
+  } catch (err) {
+    console.error("TMDB reviews lookup error:", err);
+    res.json({ tmdbId: null, rating: 0, voteCount: 0, reviews: [], trailerKey: null });
+  }
+};
+
+export const bookTmdbMovieController = async (req, res) => {
+  try {
+    const tmdbId = parseInt(req.body?.tmdbId, 10);
+    if (Number.isNaN(tmdbId)) {
+      return res.status(400).json({ error: "Valid tmdbId is required" });
+    }
+
+    const detail = await tmdbRequest(`/movie/${tmdbId}`);
+    const supabase = getSupabase();
+    const { data: existing } = await supabase
+      .from("movies")
+      .select("*")
+      .ilike("title", detail.title)
+      .maybeSingle();
+
+    if (existing) {
+      return res.json({ status: "success", movie: mapMovieRow(existing) });
+    }
+
+    const created = await buildMovieRecordFromTmdb(
+      tmdbId,
+      req.user?.email?.toLowerCase() || "tmdb-book"
+    );
+    res.status(201).json({ status: "success", movie: created });
+  } catch (err) {
+    console.error("TMDB book-movie error:", err);
+    res.status(500).json({ error: err.message || "Failed to prepare movie for booking" });
+  }
 };
 
 export const getTmdbNowPlayingController = async (req, res) => {
@@ -457,19 +633,7 @@ export const getTmdbNowPlayingController = async (req, res) => {
     const list = (data.results || [])
       .filter((m) => m.poster_path && m.title)
       .slice(0, 12)
-      .map((m) => ({
-        tmdbId: m.id,
-        title: m.title,
-        poster: `https://image.tmdb.org/t/p/w500${m.poster_path}`,
-        genres: (m.genre_ids || [])
-          .map((gid) => TMDB_GENRES[gid])
-          .filter(Boolean)
-          .slice(0, 3),
-        releaseYear: m.release_date
-          ? Number(m.release_date.slice(0, 4))
-          : new Date().getFullYear(),
-        description: m.overview || "",
-      }));
+      .map(mapTmdbCard);
     res.json(list);
   } catch (err) {
     console.error("TMDB fetch error:", err);

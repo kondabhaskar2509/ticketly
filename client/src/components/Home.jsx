@@ -13,6 +13,7 @@ import {
   FaShieldAlt,
 } from "react-icons/fa";
 import { Reveal } from "./ui/Reveal";
+import TmdbChartsSection from "./TmdbChartsSection";
 
 const Home = ({ onOpenAi }) => {
   const navigate = useNavigate();
@@ -251,6 +252,9 @@ const Home = ({ onOpenAi }) => {
           </div>
         )}
       </section>
+
+      {/* Separate Live TMDB Section: South Indian, Hindi & Popular English */}
+      <TmdbChartsSection limit={10} />
 
       {/* Featured Events & Live Shows */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 pt-16">

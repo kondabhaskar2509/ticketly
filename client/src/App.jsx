@@ -10,6 +10,7 @@ import { ProtectedRoute, RoleRoute } from "./components/RouteGuards";
 
 import Movies from "./pages/Movies";
 import MovieDetails from "./pages/MovieDetails";
+import TmdbMovieDetails from "./pages/TmdbMovieDetails";
 import MovieTheatres from "./pages/MovieTheatres";
 import TheatreSeats from "./pages/TheatreSeats";
 import Events from "./pages/Events";
@@ -63,6 +64,7 @@ const App = () => {
           <Route path="/" element={<Home onOpenAi={() => setAiOpen(true)} />} />
           <Route path="/movies" element={<Movies />} />
           <Route path="/movie/:id" element={<MovieDetails />} />
+          <Route path="/tmdb/:tmdbId" element={<TmdbMovieDetails />} />
           <Route path="/events" element={<Events />} />
           <Route path="/event/:id" element={<EventDetails />} />
 
